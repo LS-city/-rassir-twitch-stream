@@ -1180,7 +1180,9 @@ async function setVideo(screenName, deviceId) {
   if (!deviceId) { setGroup(type, null); return; }
   if (deviceId === 'avatar') { setGroup(type, AVC.camTex); screens[type][0].material.color.setScalar(0.9); if (!avAn) startAvatarMic(avMicLabel); setStatus('Live cam: 3D avatar'); return; }
   try {
-    const st = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    // the live cam only needs 720p30: a full 1080p webcam on the same USB bus starves the capture card and makes the game feed stutter
+    const camQ = screenName === 'SCREEN_LIVECAM' ? { width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 }, frameRate: { ideal: 30, max: 30 } } : { width: { ideal: 1920 }, height: { ideal: 1080 } };
+    const st = await navigator.mediaDevices.getUserMedia({ video: Object.assign({ deviceId: { exact: deviceId } }, camQ), audio: false });
     streams[screenName] = st;
     const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = st; await v.play();
     const t = camTexture(screenName, v); t.flipY = false; t.encoding = THREE.sRGBEncoding;
@@ -1189,7 +1191,7 @@ async function setVideo(screenName, deviceId) {
   } catch (e) {
     if (deviceId && e && (e.name === 'OverconstrainedError' || e.name === 'NotReadableError')) {     // retry with no size/fps asks: another source may already hold the device at its own size
       try {
-        const st2 = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId } }, audio: false });
+        const st2 = await navigator.mediaDevices.getUserMedia({ video: Object.assign({ deviceId: { exact: deviceId } }, screenName === 'SCREEN_LIVECAM' ? { frameRate: { max: 30 } } : {}), audio: false });
         streams[screenName] = st2;
         const v2 = document.createElement('video'); v2.muted = true; v2.playsInline = true; v2.srcObject = st2; await v2.play();
         const t2 = camTexture(screenName, v2); t2.flipY = false; t2.encoding = THREE.sRGBEncoding; setGroup(type, t2);
