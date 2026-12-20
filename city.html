@@ -102,6 +102,7 @@ window.lscLatest = async () => { try { const j = await (await fetch('https://api
 <div id="toast"></div>
 <div id="showOv"><div id="sovT"></div><div id="sovC"></div><div id="sovS"></div></div>
 <video id="gfullV" muted playsinline autoplay style="position:fixed;inset:0;width:100%;height:100%;object-fit:fill;z-index:1;opacity:0;transition:opacity .25s;pointer-events:none;background:#000"></video>
+<canvas id="gfullPip" width="768" height="432" style="position:fixed;z-index:2;opacity:0;transition:opacity .25s;pointer-events:none"></canvas>
 <div id="gpip"><video id="gpipV" muted playsinline autoplay></video><span>&#9679; LIVE GAMEPLAY</span></div>
 <div id="popAd"><div id="paCard"><div id="paShine"></div><div id="paTag">SPONSORED</div><img id="paImg" alt=""><div id="paAddr"><b>&#x1F4CD;</b><span></span></div><div id="paBar"><i></i></div></div></div>
 <div id="hint">Click a screen to focus · H = panel · P = pop-up ad · W = walk · V = follow · O = orbit · 0 = tour</div>
@@ -1921,7 +1922,29 @@ $('gpipMode').value = gpipMode;
 $('gpipMode').onchange = e => { gpipMode = e.target.value; store.set('gpip', gpipMode); postState(); };
 let cleanRec = !!store.get('cleanrec', false), cleanOn = false, cleanT = 0; $('cleanRec').checked = cleanRec;
 $('cleanRec').onchange = e => { cleanRec = e.target.checked; store.set('cleanrec', cleanRec); postState(); };
-{ const cs = document.createElement('style'); cs.textContent = 'body.cleanrec > *:not(#gfullV):not(canvas):not(#panel):not(#hint):not(script):not(style){visibility:hidden!important}'; document.head.appendChild(cs); }
+{ const cs = document.createElement('style'); cs.textContent = 'body.cleanrec > *:not(#gfullV):not(#gfullPip):not(canvas):not(#panel):not(#hint):not(script):not(style){visibility:hidden!important}'; document.head.appendChild(cs); }
+// the corner cam / avatar drawn over the sharp full-screen game feed, so it doesn't vanish when you zoom onto a main screen
+const fpV = document.createElement('video'); fpV.muted = true; fpV.playsInline = true;
+function fullPipSource() {
+  if (pipPos === 'off') return null;
+  if (pipSrc !== 'cam') return AVC.pipC;                                   // see-through avatar
+  const sc = $('srcCam').value; if (!sc) return null;
+  if (sc === 'avatar') return AVC.camC;                                     // avatar with its backdrop, same as the live cam screen
+  if (segs.SCREEN_LIVECAM && segs.SCREEN_LIVECAM.canvas) return segs.SCREEN_LIVECAM.canvas;   // webcam with the Lucid State City background
+  const st = streams.SCREEN_LIVECAM; if (!st) return null;
+  if (fpV.srcObject !== st) { fpV.srcObject = st; fpV.play().catch(() => {}); }
+  return fpV.readyState >= 2 ? fpV : null;
+}
+function fullPipTick(full) {
+  const c = $('gfullPip'), src = full ? fullPipSource() : null, on = !!src;
+  if (on !== c._on) { c._on = on; c.style.transition = on ? 'opacity .25s' : 'opacity .08s'; c.style.opacity = on ? 1 : 0; }
+  if (!on) return;
+  const sz = { s: 0.26, m: 0.36, l: 0.5 }[pipSize] || 0.36, w = innerWidth * sz, h = w * 9 / 16;
+  c.style.width = w + 'px'; c.style.height = h + 'px'; c.style.bottom = '0px';
+  if (pipPos === 'bl') { c.style.left = '0px'; c.style.right = ''; } else { c.style.right = '0px'; c.style.left = ''; }
+  const x = c.getContext('2d'); x.clearRect(0, 0, 768, 432);
+  try { x.drawImage(src, 0, 0, 768, 432); } catch (e) {}
+}
 function updatePip() {
   const st = streams.SCREEN_GAMEPLAY || null;
   const moving = hold && !fly && (hold.s.walk || hold.s.follow || hold.s.orbit);
@@ -1931,6 +1954,7 @@ function updatePip() {
   // zoomed onto a gameplay screen: show the raw 1080p feed pixel-for-pixel over the 3D screen (no 3D resampling blur)
   const full = !!st && SHOW.mode === 'live' && !!focused && screens.GAMEPLAY.includes(focused) && !!hold && hold.s.still && !fly && !TR.on;
   const fv = $('gfullV'); if (full !== fv._on) { fv._on = full; fv.style.transition = full ? 'opacity .25s' : 'opacity .08s'; fv.style.opacity = full ? 1 : 0; }
+  try { fullPipTick(full); } catch (e) {}
   // clean recording: once the game feed has faded in, hide every overlay (pop-ups, stats box, events) and mute world music
   const want = cleanRec && full; if (want !== cleanOn) { if (!want) { cleanOn = false; cleanT = 0; document.body.classList.remove('cleanrec'); } else { if (!cleanT) cleanT = performance.now(); if (performance.now() - cleanT > 300) { cleanOn = true; document.body.classList.add('cleanrec'); } } } else if (!want) cleanT = 0;
 }
@@ -4126,6 +4150,7 @@ function loop() {
   stripes.forEach((s, i) => { s.material.emissiveIntensity = party ? (Math.sin(t * 12 + i) > 0 ? 3.5 : 0.2) : s.userData.base * (0.8 + 0.2 * Math.sin(t * 2 + i * 0.6)); });
   const focusOn = hold && hold.s.still && !fly;
   if (focusOn && focused && focused.isMesh) focusOnTop(focused); else if (focusTop) focusRestore();
+  try { if (pipMat) pipMat.depthTest = !(focusTop && screens.GAMEPLAY.includes(focusTop)); } catch (e) {}     // corner cam draws over the focused main screen
   if (!TR.on) bloom.strength += ((focusOn ? 0 : party ? 1.15 : ZONES.cur === 'city' ? 0.9 : ZONES.cur === 'bay' ? 0.55 : ZONES.cur === 'zero' ? 0.6 : ZONES.cur === 'abyss' ? 0.55 : 0.85) - bloom.strength) * Math.min(1, dt * 4);   // keep focused screens crisp
   avatarTick(t, dt);
   const avIn = avWorldBegin();
@@ -5201,7 +5226,7 @@ function buildPip() {
   pipGeoF = new THREE.PlaneGeometry(1, 1); { const uv = pipGeoF.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i)); }     // live cam textures are glTF-style (flipY off)
   const mat = new THREE.MeshBasicMaterial({ map: AVC.pipTex, transparent: true, depthWrite: false, toneMapped: false }); pipMat = mat;
   screens.GAMEPLAY.forEach(sm => { sm.geometry.computeBoundingBox(); const bb = sm.geometry.boundingBox, W = bb.max.x - bb.min.x, H = bb.max.y - bb.min.y; if (W < 4) return;
-    const m = new THREE.Mesh(geo, mat); m.userData.W = W; m.userData.H = H; m.renderOrder = 5; sm.add(m); pipMeshes.push(m); });
+    const m = new THREE.Mesh(geo, mat); m.userData.W = W; m.userData.H = H; m.renderOrder = 1000; sm.add(m); pipMeshes.push(m); });
   applyPip();
 }
 function pipCamTex() {           // the texture the Live cam screen shows right now (webcam, new cam, or avatar), if any
