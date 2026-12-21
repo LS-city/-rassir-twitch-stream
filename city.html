@@ -155,7 +155,7 @@ window.lscLatest = async () => { try { const j = await (await fetch('https://api
   <section data-tab="avatar" hidden>  <h3>Tower screens</h3>
   <label class="note" for="srcGame">Gameplay screen</label><select id="srcGame"><option value="">Placeholder</option></select>
   <label class="note" for="srcCam">Live cam screen</label><select id="srcCam"><option value="">Placeholder</option><option value="avatar">3D Avatar (talks with your mic)</option></select>
-  <label class="note" for="camBg">Live cam background (webcam and 3D avatar)</label><select id="camBg"><option value="lsc">Lucid State City picture</option><option value="off">Off (your real room / plain)</option></select>
+  <label class="note" for="camBg">Live cam background (webcam and 3D avatar)</label><select id="camBg"><option value="lsc">Lucid State City picture</option><option value="game">Your game (you over the gameplay, no box)</option><option value="off">Off (your real room / plain)</option></select>
   <div class="row" style="margin-top:6px"><button id="findCams">Find cameras</button></div>
   <p class="note" style="margin-top:6px">In OBS Interact: press G to switch the gameplay source, C for the cam.</p>
 
@@ -1956,7 +1956,7 @@ function fullPipSource() {
   if (pipSrc !== 'cam') return AVC.pipC;                                   // see-through avatar
   const sc = $('srcCam').value; if (!sc) return null;
   if (sc === 'avatar') return AVC.camC;                                     // avatar with its backdrop, same as the live cam screen
-  if (segs.SCREEN_LIVECAM && segs.SCREEN_LIVECAM.canvas) return segs.SCREEN_LIVECAM.canvas;   // webcam with the Lucid State City background
+  if (segs.SCREEN_LIVECAM && segs.SCREEN_LIVECAM.canvas) return camBgGame() ? segs.SCREEN_LIVECAM.cut : segs.SCREEN_LIVECAM.canvas;   // game mode: just you, see-through; otherwise the Lucid State City background
   const st = streams.SCREEN_LIVECAM; if (!st) return null;
   if (fpV.srcObject !== st) { fpV.srcObject = st; fpV.play().catch(() => {}); }
   return fpV.readyState >= 2 ? fpV : null;
@@ -5135,8 +5135,11 @@ function drawCover(x, img, w, h) { const k = Math.max(w / img.width, h / img.hei
 function makeSegCam(video, onFrame) {
   const c = document.createElement('canvas'); c.width = video.videoWidth || 1280; c.height = video.videoHeight || 720; const x = c.getContext('2d');
   const m = document.createElement('canvas'); m.width = c.width; m.height = c.height; const mx = m.getContext('2d');
-  const st = { canvas: c, alive: true, seg: null, busy: false };
-  const bg = () => { if (CAMBG.img.naturalWidth) drawCover(x, CAMBG.img, c.width, c.height); else { x.fillStyle = '#07040f'; x.fillRect(0, 0, c.width, c.height); } };
+  const st = { canvas: c, cut: m, alive: true, seg: null, busy: false };
+  st.cutTex = new THREE.CanvasTexture(m); st.cutTex.flipY = false; st.cutTex.encoding = THREE.sRGBEncoding;
+  const bg = () => { const gv = $('gfullV');
+    if (store.get('cambg', 'lsc') === 'game') { if (gv && gv.readyState >= 2 && gv.videoWidth) { const k = Math.max(c.width / gv.videoWidth, c.height / gv.videoHeight), w = gv.videoWidth * k, h = gv.videoHeight * k; x.drawImage(gv, (c.width - w) / 2, (c.height - h) / 2, w, h); } else { x.fillStyle = '#07040f'; x.fillRect(0, 0, c.width, c.height); } return; }
+    if (CAMBG.img.naturalWidth) drawCover(x, CAMBG.img, c.width, c.height); else { x.fillStyle = '#07040f'; x.fillRect(0, 0, c.width, c.height); } };
   bg(); setTimeout(() => { st.alive && onFrame && onFrame(); }, 0);    // background right away, so the room never flashes on stream
   loadSegLib().then(() => {
     if (!st.alive) return;
@@ -5146,7 +5149,7 @@ function makeSegCam(video, onFrame) {
       if (!st.alive) return; const w = c.width, h = c.height;
       mx.save(); mx.clearRect(0, 0, w, h); mx.filter = 'blur(3px)'; mx.drawImage(r.segmentationMask, 0, 0, w, h); mx.restore();
       mx.save(); mx.globalCompositeOperation = 'source-in'; mx.drawImage(r.image, 0, 0, w, h); mx.restore();
-      bg(); x.drawImage(m, 0, 0); onFrame && onFrame();
+      bg(); x.drawImage(m, 0, 0); st.cutTex.needsUpdate = true; onFrame && onFrame();
     });
     const pre = document.createElement('canvas'); pre.width = c.width; pre.height = c.height; const px = pre.getContext('2d', { willReadFrequently: true });
     const probe = document.createElement('canvas'); probe.width = 32; probe.height = 18; const pb = probe.getContext('2d', { willReadFrequently: true });
@@ -5187,7 +5190,8 @@ function fitAvatarBg() {                                        // keep the pict
   const vh = 2 * d * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * 1.08, vw = vh * cam.aspect;
   AV.bd.position.set(c.x, c.y, z); AV.bd.scale.set(vw / 16, vh / 9, 1);
 }
-const camBgOn = () => store.get('cambg', 'lsc') === 'lsc';
+const camBgOn = () => ['lsc', 'game'].includes(store.get('cambg', 'lsc'));
+const camBgGame = () => store.get('cambg', 'lsc') === 'game';
 function applyCamBg(v, restart) { store.set('cambg', v); $('camBg').value = v; avatarBg(v === 'lsc'); const sc = $('srcCam').value; if (restart && sc && sc !== 'avatar') setVideo('SCREEN_LIVECAM', sc); postState(); }
 const AVC = {};
 AVC.r = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -5257,6 +5261,7 @@ function buildPip() {
 }
 function pipCamTex() {           // the texture the Live cam screen shows right now (webcam, new cam, or avatar), if any
   const lc = screens.LIVECAM && screens.LIVECAM[0]; if (!lc || !$('srcCam').value) return null;
+  if (camBgGame() && segs.SCREEN_LIVECAM && segs.SCREEN_LIVECAM.cutTex) return segs.SCREEN_LIVECAM.cutTex;     // you over the game, no box
   return (lc.material && lc.material.map) || null;
 }
 function applyPip() {
