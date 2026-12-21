@@ -1172,6 +1172,30 @@ function camTexture(screenName, v) {           // live cam gets the Lucid State 
   if (screenName === 'SCREEN_LIVECAM' && camBgOn()) { const st = makeSegCam(v, () => { if (segs[screenName] && segs[screenName].tex) segs[screenName].tex.needsUpdate = true; }); st.tex = new THREE.CanvasTexture(st.canvas); segs[screenName] = st; return st.tex; }
   const vt = new THREE.VideoTexture(v); vt.encoding = THREE.sRGBEncoding; vt.minFilter = THREE.LinearFilter; vt.magFilter = THREE.LinearFilter; vt.generateMipmaps = false; return vt;
 }
+// GAME FEED LOCK: the gameplay screen always runs at 1920x1080. The capture card also offers other sizes (e.g. 1920x2160), so ask for exactly 1080p, not "about" 1080p.
+const GAME_W = 1920, GAME_H = 1080, gameLock = { tries: 0, next: 0, busy: false };
+const GAME_ASKS = [{ width: { exact: GAME_W }, height: { exact: GAME_H }, resizeMode: { exact: 'none' } }, { width: { exact: GAME_W }, height: { exact: GAME_H } }];
+async function openGame(deviceId) {
+  let err = null;
+  for (const q of GAME_ASKS) { try { return await navigator.mediaDevices.getUserMedia({ video: Object.assign({ deviceId: { exact: deviceId } }, q), audio: false }); } catch (e) { err = e; if (e.name !== 'OverconstrainedError') break; } }
+  throw err;
+}
+const gameSize = () => { const st = streams.SCREEN_GAMEPLAY, t = st && st.getVideoTracks()[0]; if (!t || t.readyState !== 'live') return null; const g = t.getSettings(); return g.width ? [g.width, g.height] : null; };
+const gameIs1080 = () => { const g = gameSize(); return !!g && g[0] === GAME_W && g[1] === GAME_H; };
+async function gameLockTick() {              // if the feed ever drops to another size, put it back to 1080p
+  const g = gameSize(), id = $('srcGame').value;
+  if (!g || !id || gameLock.busy) return;
+  if (gameIs1080()) { gameLock.tries = 0; gameLock.next = 0; return; }
+  if (performance.now() < gameLock.next) return;
+  gameLock.busy = true;
+  try {
+    try { await streams.SCREEN_GAMEPLAY.getVideoTracks()[0].applyConstraints(GAME_ASKS[1]); } catch (e) {}
+    if (!gameIs1080() && gameLock.tries < 3 && $('srcGame').value === id) await setVideo('SCREEN_GAMEPLAY', id);     // full reopen, 3 times at most so the screen doesn't keep blinking
+    gameLock.tries++; gameLock.next = performance.now() + Math.min(60000, 5000 * gameLock.tries);
+    const n = gameSize(); setStatus(gameIs1080() ? 'Game feed locked back to 1080p.' : 'Game feed is ' + (n ? n.join('x') : 'off') + ', not 1080p. Another app or OBS source may be holding the capture card.');
+  } finally { gameLock.busy = false; }
+}
+setInterval(gameLockTick, 3000);
 async function setVideo(screenName, deviceId) {
   const type = screenName.replace('SCREEN_', '');
   if (segs[screenName]) { segs[screenName].stop(); delete segs[screenName]; }
@@ -1181,13 +1205,13 @@ async function setVideo(screenName, deviceId) {
   if (deviceId === 'avatar') { setGroup(type, AVC.camTex); screens[type][0].material.color.setScalar(0.9); if (!avAn) startAvatarMic(avMicLabel); setStatus('Live cam: 3D avatar'); return; }
   try {
     // the live cam only needs 720p30: a full 1080p webcam on the same USB bus starves the capture card and makes the game feed stutter
-    const camQ = screenName === 'SCREEN_LIVECAM' ? { width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 }, frameRate: { ideal: 30, max: 30 } } : { width: { ideal: 1920 }, height: { ideal: 1080 } };
-    const st = await navigator.mediaDevices.getUserMedia({ video: Object.assign({ deviceId: { exact: deviceId } }, camQ), audio: false });
+    const camQ = screenName === 'SCREEN_LIVECAM' ? { width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 }, frameRate: { ideal: 30, max: 30 } } : null;     // null = the game feed, opened by openGame at exactly 1080p
+    const st = camQ ? await navigator.mediaDevices.getUserMedia({ video: Object.assign({ deviceId: { exact: deviceId } }, camQ), audio: false }) : await openGame(deviceId);
     streams[screenName] = st;
     const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = st; await v.play();
     const t = camTexture(screenName, v); t.flipY = false; t.encoding = THREE.sRGBEncoding;
     setGroup(type, t);
-    setStatus('Screen live: ' + (st.getVideoTracks()[0] || {}).label);
+    setStatus('Screen live: ' + (st.getVideoTracks()[0] || {}).label + (camQ ? '' : ' (1080p)'));
   } catch (e) {
     if (deviceId && e && (e.name === 'OverconstrainedError' || e.name === 'NotReadableError')) {     // retry with no size/fps asks: another source may already hold the device at its own size
       try {
